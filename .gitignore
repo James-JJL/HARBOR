@@ -1,0 +1,14 @@
+# R session artifacts
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+*.Rproj
+
+# Generated outputs (results tables and records — reproduced locally, not part of source)
+/tables/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp

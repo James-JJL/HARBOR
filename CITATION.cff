@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "HARBOR: Honest Adaptive Risk-Bounded Borrowing from Multiple Historical Controls in Clinical Trials"
+authors:
+  - family-names: Jiang
+    given-names: Jialiang
+    affiliation: "School of Computing and Data Science, The University of Hong Kong"
+year: 2026
+keywords:
+  - historical borrowing
+  - clinical trials
+  - bias-aware inference
+  - external controls
+  - doubly robust estimation
+license: MIT
+type: software
