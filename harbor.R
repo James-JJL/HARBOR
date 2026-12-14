@@ -1,9 +1,14 @@
 ## ============================================================================
 ## HARBOR: Honest Adaptive Risk-Bounded Borrowing
-## Open-source reference implementation for the simulations and the ACTG 175
-## illustration. See README.md for the method, setup, usage and reproduction.
+## Open-source reference implementation (simulation-only; no datasets bundled).
+## See README.md for the method, setup, usage and reproduction instructions.
 ##
-## Runs on R >= 4.0. Required: quadprog, MASS. Optional: speff2trial, ranger.
+## Citation: Jiang, J. (2026). HARBOR: Honest Adaptive Risk-Bounded Borrowing from
+## Multiple Historical Controls in Clinical Trials. Statistics in Medicine.
+## doi: 10.1002/sim.70867
+##
+## Runs on R >= 4.0. Required: quadprog, MASS. Optional: ranger (ML route only).
+## Every example uses simulated data generated from fixed seeds.
 ##
 ## REPRODUCTION MAP (all seeds fixed; replications are paired across conflict levels):
 ##   core <- run_conflict_sweep(nsim = 1000, seed = 2026)  -> Tables 2-5 (main); stored fits
@@ -13,10 +18,8 @@
 ##   run_overlap_sim(nsim = 300)                          -> Table 7 (main)
 ##   make_curve_table(seed = 2026)                        -> Table 8 (main)
 ##   run_dr_grid(nsim = 300); run_ml_check(nsim = 100)    -> Tables S1, S4
-##   run_real_data(...); run_actg_compatible(); run_actg_margin()
-##                                                        -> Tables 9-10 (main), S9-S10
 ##   Everything: make_all_outputs(run_sims = TRUE, run_extra = TRUE, run_ml = TRUE,
-##                                run_real = TRUE, sim_n = 1000)
+##                                sim_n = 1000)
 ##
 ## OUTPUT FILES (directory tables/):
 ##   simulation_results.{csv,tex}  extended_results.{csv,tex}  metrics.{csv,tex}
@@ -25,8 +28,7 @@
 ##   testing_by_n0.{csv,tex}  overlap_results.{csv,tex}  dr_grid.{csv,tex}  ml_check.{csv,tex}
 ##   sensitivity_curve.{csv,tex}  core_records.csv  core_fits.rds
 ##   guaranteed_sweep.csv  split_sweep.csv  length_sweep.csv   (continuity with version 1)
-##   actg175_results.{tex,rds}  actg175_week96.{tex,rds}  actg_compatible.{csv,tex}
-##   actg_margin.{csv,tex}  sessionInfo.txt
+##   sessionInfo.txt
 ##   (.tex files contain tabular bodies only; main.tex and supp.tex supply the captions.)
 ##
 ## CHANGES FROM THE FIRST VERSION (see Supporting Information, Section S12):
@@ -44,7 +46,7 @@
 ##     misspecified-bound studies reuse the stored fits instead of re-simulating;
 ##   * failures are logged per replication and never abort a run; no silent fallbacks.
 ## Approximate runtime of make_all_outputs() at the documented defaults: 1-1.5 hours
-## (core ~40 min, small-control ~15 min, checks ~10 min, forests ~20 min, ACTG ~5 min).
+## (core ~40 min, small-control ~15 min, checks ~10 min, forests ~20 min).
 ## Sourcing this file runs nothing heavy.
 ## ============================================================================
 
@@ -691,7 +693,7 @@ METHOD_LABELS <- c(Concurrent = "Concurrent", Concurrent_Infer = "Concurrent (in
                    NaivePool = "Naive pool", PlugInShrink = "Plug-in shrinkage", HARBOR = "HARBOR", HARBOR_Budget = "HARBOR-Budget",
                    HARBOR_Split = "HARBOR-Split", HARBOR_Length = "HARBOR-Length", HARBOR_Effect = "HARBOR-Effect",
                    RobustMAP = "RobustMAP", MAC = "MAC", BalanceWeight = "BalanceWeight", Commensurate = "Commensurate",
-                   Elastic = "Elastic", TTP = "TTP", Reference = "Reference, all naive controls",
+                   Elastic = "Elastic", TTP = "TTP",
                    Symmetric = "symmetric", OneSided = "one-sided", HARBOR_mse = "control MSE", HARBOR_effect = "effect MSE",
                    HARBOR_length = "length")
 method_label <- function(x) { x <- as.character(x); y <- METHOD_LABELS[x]; y[is.na(y)] <- x[is.na(y)]; unname(y) }
@@ -976,121 +978,6 @@ make_curve_table <- function(seed = 2026, b2 = 1.5, Cgrid = c(0, 0.25, 0.5, 1, 2
   message(sprintf("Sensitivity curve written to %s (seed %d, b2 = %.2f).", file, seed, b2)); curve
 }
 
-## ---------- ACTG 175 real-data utilities ------------------------------------
-scale_design_from_reference <- function(ref_df, new_df, covs) {
-  Xref <- as.matrix(ref_df[, covs, drop = FALSE]); Xnew <- as.matrix(new_df[, covs, drop = FALSE])
-  center <- colMeans(Xref); scale <- apply(Xref, 2, stats::sd); scale[!is.finite(scale) | scale < 1e-8] <- 1
-  sweep(sweep(Xnew, 2, center, "-"), 2, scale, "/")
-}
-actg_subsets <- function(endpoint = c("week20", "week96"), source2_type = c("zidovudine_experienced", "didanosine")) {
-  endpoint <- match.arg(endpoint); source2_type <- match.arg(source2_type); .require_pkg("speff2trial")
-  e <- new.env(); utils::data("ACTG175", package = "speff2trial", envir = e); d <- e$ACTG175
-  covs <- c("age", "wtkg", "karnof", "cd40", "cd80", "hemo", "homo", "drugs", "race", "gender", "symptom")
-  endcol <- if (endpoint == "week20") "cd420" else "cd496"
-  d <- d[stats::complete.cases(d[, unique(c(covs, endcol, "cd40", "arms", "str2"))]), , drop = FALSE]
-  d$Y <- d[[endcol]] - d$cd40
-  treat <- d[d$arms == 1 & d$str2 == 0, , drop = FALSE]; controls <- d[d$arms == 0 & d$str2 == 0, , drop = FALSE]
-  src2 <- if (source2_type == "zidovudine_experienced") d[d$arms == 0 & d$str2 == 1, , drop = FALSE] else d[d$arms == 3, , drop = FALSE]
-  if (nrow(treat) < 20 || nrow(controls) < 30 || nrow(src2) < 20) stop("ACTG 175 subsets unexpectedly small.", call. = FALSE)
-  list(treat = treat, controls = controls, src2 = src2, covs = covs, endpoint = endpoint, source2_type = source2_type)
-}
-actg_partition <- function(ss, n_conc_ctrl = 70, seed = 2026, include_discordant = TRUE) {
-  if (n_conc_ctrl >= nrow(ss$controls) - 10L) stop("Insufficient held-out naive controls.", call. = FALSE)
-  idx <- with_seed(seed, sample(seq_len(nrow(ss$controls))))
-  conc <- ss$controls[idx[seq_len(n_conc_ctrl)], , drop = FALSE]; src1 <- ss$controls[idx[-seq_len(n_conc_ctrl)], , drop = FALSE]
-  ref <- rbind(ss$treat[, ss$covs], ss$controls[, ss$covs], ss$src2[, ss$covs])
-  X <- function(d) scale_design_from_reference(ref, d, ss$covs)
-  hist <- list(list(X = X(src1), Y = src1$Y)); if (include_discordant) hist[[2]] <- list(X = X(ss$src2), Y = ss$src2$Y)
-  dat <- list(Xc = rbind(X(ss$treat), X(conc)), A = c(rep(1L, nrow(ss$treat)), rep(0L, nrow(conc))),
-              Yc = c(ss$treat$Y, conc$Y), hist_list = hist, pi_t = nrow(ss$treat) / (nrow(ss$treat) + nrow(conc)))
-  bench <- list(Xc = rbind(X(ss$treat), X(ss$controls)), A = c(rep(1L, nrow(ss$treat)), rep(0L, nrow(ss$controls))),
-                Yc = c(ss$treat$Y, ss$controls$Y), hist_list = list(), pi_t = nrow(ss$treat) / (nrow(ss$treat) + nrow(ss$controls)))
-  list(dat = dat, bench = bench, sd_control_outcome = stats::sd(ss$controls$Y),
-       sizes = c(concurrent_treated = nrow(ss$treat), concurrent_control = nrow(conc), source1 = nrow(src1),
-                 source2 = if (include_discordant) nrow(ss$src2) else 0L))
-}
-actg_table <- function(results) do.call(rbind, lapply(names(results), function(nm) { r <- results[[nm]]
-data.frame(Method = nm, Estimate = r$Estimate, Lower = r$Lower, Upper = r$Upper, LowerTest = r$LowerTest,
-           W_H = r$W_H, ESS_var = r$ESS_var, VR_work = r$VR_work, stringsAsFactors = FALSE) }))
-## Two-source stress test (Section 6 of the main paper; Table 9 and Table S10).
-run_real_data <- function(seed = 2026, n_conc_ctrl = 70, endpoint = c("week20", "week96"),
-                          source2_type = c("zidovudine_experienced", "didanosine"), z = 1.0, alpha = 0.05,
-                          alpha_test = 0.025, pilot_frac = 1 / 2, write_latex = TRUE, latex_file = NULL) {
-  endpoint <- match.arg(endpoint); source2_type <- match.arg(source2_type)
-  ss <- actg_subsets(endpoint, source2_type); pp <- actg_partition(ss, n_conc_ctrl, seed, TRUE)
-  bb <- fit_base(pp$bench$Xc, pp$bench$A, pp$bench$Yc, list(), pi_t = pp$bench$pi_t)
-  bench <- as_result(concurrent_result(bb, alpha, alpha_test))
-  base <- fit_base(pp$dat$Xc, pp$dat$A, pp$dat$Yc, pp$dat$hist_list, pi_t = pp$dat$pi_t)
-  parts <- fit_split(pp$dat, pilot_frac)
-  res <- methods_from_base(base, pp$dat, parts, z, alpha, alpha_test, include_effect = FALSE, pilot_frac = pilot_frac)
-  order_rows <- c("Reference", "Concurrent", "NaivePool", "PlugInShrink", "BalanceWeight", "RobustMAP", "MAC", "Commensurate",
-                  "Elastic", "TTP", "HARBOR", "HARBOR_Budget", "HARBOR_Split", "HARBOR_Length", "Concurrent_Infer")
-  results <- c(list(Reference = bench), res); results <- results[intersect(order_rows, names(results))]
-  tab <- actg_table(results)
-  curve <- harbor_curve(base, Cgrid = seq(0, 100, 5), alpha = alpha)
-  bd <- breakdown_conflict(base, 0, seq(0, 200, 1), alpha)
-  out <- list(table = tab, results = results, base = base, parts = parts, benchmark = bench, harbor = res$HARBOR$details,
-              curve = curve, breakdown = bd, sizes = pp$sizes, endpoint = endpoint, source2_type = source2_type,
-              diagnostics = base$diagnostics, sd_control_outcome = pp$sd_control_outcome,
-              interpretation = if (endpoint == "week96")
-                "Descriptive complete-case analysis; no coverage claim for the randomized-population effect."
-              else "Constructed safety stress test; the reference analysis is not a known truth.")
-  cat(sprintf("\n==== ACTG 175 (%s, source2 = %s) ====\n", endpoint, source2_type))
-  cat(sprintf("Sizes: treated %d, concurrent controls %d, source 1 %d, source 2 %d; control-outcome SD %.1f\n",
-              pp$sizes[1], pp$sizes[2], pp$sizes[3], pp$sizes[4], pp$sd_control_outcome))
-  for (i in seq_len(nrow(tab))) cat(sprintf("%-22s %7.1f (%6.1f, %6.1f)  W_H %s  ESS %s\n", tab$Method[i], tab$Estimate[i],
-                                            tab$Lower[i], tab$Upper[i], ifelse(is.na(tab$W_H[i]), "   --", sprintf("%.3f", tab$W_H[i])),
-                                            ifelse(is.na(tab$ESS_var[i]), "   --", sprintf("%.1f", tab$ESS_var[i]))))
-  cat(sprintf("Breakdown conflict for a null effect: %s\n", ifelse(is.na(bd), "> grid", sprintf("%.0f", bd))))
-  cat(sprintf("Diagnostics: clipped scores %d, dropped columns %d, converged %s, max density ratio %.2f\n",
-              base$diagnostics$n_clipped, base$diagnostics$dropped_columns, base$diagnostics$converged, base$diagnostics$max_density_ratio))
-  if (write_latex) {
-    latex_file <- latex_file %||% (if (endpoint == "week20") "tables/actg175_results.tex" else "tables/actg175_week96.tex")
-    keep <- if (endpoint == "week20") setdiff(order_rows, c("TTP", "Concurrent_Infer")) else
-      c("Reference", "Concurrent", "NaivePool", "Commensurate", "Elastic", "HARBOR", "HARBOR_Budget", "HARBOR_Split")
-    write_actg_latex(tab, latex_file, keep); cat(sprintf("Wrote LaTeX table to %s\n", latex_file))
-  }
-  invisible(out)
-}
-## Compatible-source partition assessment (Table 10 of the main paper).
-run_actg_compatible <- function(npart = 200, seed = 2026, n0grid = c(40, 70, 120), pilot_frac = 1 / 2,
-                                alpha = 0.05, alpha_test = 0.025) {
-  ss <- actg_subsets("week20"); recs <- list()
-  methods <- c("Concurrent", "HARBOR", "HARBOR_Budget", "HARBOR_Split", "HARBOR_Length", "Concurrent_Infer")
-  for (n0 in n0grid) { message("ACTG compatible partitions, n0 = ", n0)
-    for (s in seq_len(npart)) {
-      pp <- actg_partition(ss, n0, seed + s, include_discordant = FALSE)
-      zz <- tryCatch({ base <- fit_base(pp$dat$Xc, pp$dat$A, pp$dat$Yc, pp$dat$hist_list, pi_t = pp$dat$pi_t)
-      parts <- fit_split(pp$dat, pilot_frac)
-      methods_from_base(base, pp$dat, parts, 1.0, alpha, alpha_test, ext = FALSE, map = FALSE, mac = FALSE, comm = FALSE,
-                        elastic = FALSE, ttp = FALSE, include_length = TRUE, include_effect = FALSE, pilot_frac = pilot_frac) },
-      error = function(e) e)
-      if (inherits(zz, "error")) recs[[length(recs) + 1L]] <- do.call(rbind, lapply(methods, function(mm)
-        record_result(NULL, mm, s, "ACTG_compatible", n0, 0, NA_real_, NA_real_, conditionMessage(zz))))
-      else { ref <- zz$Concurrent$Upper - zz$Concurrent$Lower
-      recs[[length(recs) + 1L]] <- do.call(rbind, lapply(names(zz), function(mm)
-        record_result(zz[[mm]], mm, s, "ACTG_compatible", n0, 0, NA_real_, ref))) }
-    }
-  }
-  raw <- do.call(rbind, recs); s <- summarize_records(raw)
-  list(raw = raw, summary = s[, c("n0", "Method", "N", "FailureRate", "W_H", "ESS_var", "ESS_risk", "VR_work", "CI_Length",
-                                  "LengthRatio", "FractionShorter", "Estimate_SD")])
-}
-## Tier-one fixed-bound analysis in CD4 units, source 2 excluded (Table S9).
-run_actg_margin <- function(n_conc_ctrl = 70, seed = 2026, Cgrid = c(10, 20, 30, 50), alpha = 0.05) {
-  ss <- actg_subsets("week20"); pp <- actg_partition(ss, n_conc_ctrl, seed, include_discordant = FALSE)
-  base <- fit_base(pp$dat$Xc, pp$dat$A, pp$dat$Yc, pp$dat$hist_list, pi_t = pp$dat$pi_t)
-  conc <- concurrent_result(base, alpha); ref <- conc$hi - conc$lo
-  rows <- do.call(rbind, lapply(Cgrid, function(C) {
-    Hs <- harbor(base, Cvec = C, alpha = alpha); Ho <- harbor(base, Lvec = -C, Uvec = 0, alpha = alpha)
-    rbind(data.frame(C = C, Set = "symmetric", Estimate = Hs$Delta, Lower = Hs$lo, Upper = Hs$hi, W_H = Hs$W_H,
-                     ESS_var = Hs$ESS_var, LengthRatio = (Hs$hi - Hs$lo) / ref, stringsAsFactors = FALSE),
-          data.frame(C = C, Set = "one-sided", Estimate = Ho$Delta, Lower = Ho$lo, Upper = Ho$hi, W_H = Ho$W_H,
-                     ESS_var = Ho$ESS_var, LengthRatio = (Ho$hi - Ho$lo) / ref, stringsAsFactors = FALSE)) }))
-  cat(sprintf("ACTG margin analysis: control-outcome SD %.1f CD4 cells; concurrent-only length %.1f\n", pp$sd_control_outcome, ref))
-  list(table = rows, sd_control_outcome = pp$sd_control_outcome, concurrent = conc, base = base)
-}
-
 ## ---------- LaTeX and CSV writers -----------------------------------------------
 latex_escape <- function(x) { x <- gsub("_", "\\\\_", as.character(x), fixed = TRUE)
 x <- gsub("%", "\\\\%", x, fixed = TRUE); gsub("&", "\\\\&", x, fixed = TRUE) }
@@ -1118,11 +1005,6 @@ write_tabular <- function(df, file, headers = names(df), digits = 3, group_col =
 write_df_csv <- function(df, file) { dir.create(dirname(file), showWarnings = FALSE, recursive = TRUE)
   utils::write.csv(df, file = file, row.names = FALSE); message(sprintf("Wrote %s", file)) }
 save_bundle <- function(x, stem) { write_df_csv(x$raw, paste0("tables/", stem, "_raw.csv")); write_df_csv(x$summary, paste0("tables/", stem, ".csv")) }
-write_actg_latex <- function(tab, file, keep = tab$Method) {
-  d <- tab[match(intersect(keep, tab$Method), tab$Method), c("Method", "Estimate", "Lower", "Upper", "W_H", "ESS_var")]
-  d$Method <- method_label(d$Method)
-  write_tabular(d, file, c("Method", "Estimate", "Lower", "Upper", "$W_H$", "ESS$_{\\rm var}$"), digits = c(0, 1, 1, 1, 3, 1))
-}
 write_primary_tables <- function(core, taugrid = c(0, 0.25, 0.5)) {
   s <- core$summary
   core_methods <- c("Concurrent", "NaivePool", "PlugInShrink", "HARBOR", "HARBOR_Budget", "HARBOR_Split")
@@ -1218,9 +1100,8 @@ self_test <- function() {
 ## run_sims  : core sweep + stored-fit studies -> Tables 2-5, S2, S3, S6, S7
 ## run_extra : small-control/perturbation, overlap, DR grid, curve -> Tables 6-8, S1, S5, S8
 ## run_ml    : cross-fitted random forests -> Table S4
-## run_real  : ACTG 175 (week 20, week 96, compatible partitions, margins) -> Tables 9-10, S9-S10
-make_all_outputs <- function(run_real = TRUE, run_sims = FALSE, run_extra = FALSE, run_ml = FALSE,
-                             sim_n = 500, small_n = 500, check_n = 300, ml_n = 100, actg_partitions = 200, seed = 2026) {
+make_all_outputs <- function(run_sims = FALSE, run_extra = FALSE, run_ml = FALSE,
+                             sim_n = 500, small_n = 500, check_n = 300, ml_n = 100, seed = 2026) {
   dir.create("tables", showWarnings = FALSE, recursive = TRUE)
   self_test(); utils::capture.output(utils::sessionInfo(), file = "tables/sessionInfo.txt")
   if (run_sims) {
@@ -1274,20 +1155,6 @@ make_all_outputs <- function(run_real = TRUE, run_sims = FALSE, run_extra = FALS
     write_tabular(d[, c("b2", "Method", "Bias", "RMSE", "Coverage", "CoverageMCSE", "CI_Length")], "tables/ml_check.tex",
                   c("$b_2$", "Method", "Bias", "RMSE", "Coverage", "MCSE", "CI length"), digits = c(0, 0, 3, 3, 3, 3, 3), group_col = "b2")
   }
-  if (run_real) {
-    cat("\nACTG 175 analyses.\n")
-    real20 <- run_real_data(seed, endpoint = "week20"); saveRDS(real20, "tables/actg175_results.rds")
-    real96 <- run_real_data(seed, endpoint = "week96"); saveRDS(real96, "tables/actg175_week96.rds")
-    rc <- run_actg_compatible(actg_partitions, seed + 1300000L); save_bundle(rc, "actg_compatible")
-    m4 <- c("HARBOR", "HARBOR_Budget", "HARBOR_Split", "HARBOR_Length")
-    d <- rc$summary[rc$summary$Method %in% m4, ]; d <- d[order(d$n0, match(d$Method, m4)), ]; d$Method <- method_label(d$Method)
-    write_tabular(d[, c("n0", "Method", "W_H", "ESS_var", "VR_work", "LengthRatio", "FractionShorter")], "tables/actg_compatible.tex",
-                  c("$n_0$", "Method", "$W_H$", "ESS$_{\\rm var}$", "VR$_\\Delta$", "Length ratio", "Fraction shorter"),
-                  digits = c(0, 0, 3, 1, 3, 3, 3), group_col = "n0")
-    rm <- run_actg_margin(seed = seed); write_df_csv(rm$table, "tables/actg_margin.csv")
-    write_tabular(rm$table, "tables/actg_margin.tex", c("$C$", "Set", "Estimate", "Lower", "Upper", "$W_H$", "ESS$_{\\rm var}$", "Length ratio"),
-                  digits = c(0, 0, 1, 1, 1, 3, 1, 3), group_col = "C")
-  }
   utils::capture.output(utils::sessionInfo(), file = "tables/sessionInfo_final.txt")
   invisible(TRUE)
 }
@@ -1307,7 +1174,7 @@ main <- function() {
                         "LengthRatio", "FailureRate")])
   cat("\nTo reproduce all outputs:\n  source('harbor.R')\n")
   cat("  make_all_outputs(run_sims = TRUE, run_extra = TRUE, run_ml = TRUE,\n")
-  cat("                    run_real = TRUE, sim_n = 1000)\n")
+  cat("                    sim_n = 1000)\n")
   invisible(TRUE)
 }
 if (sys.nframe() == 0L) main()

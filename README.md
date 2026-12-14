@@ -4,10 +4,13 @@ Reference R implementation for **"HARBOR: Honest Adaptive Risk-Bounded Borrowing
 from Multiple Historical Controls in Clinical Trials"** (accepted for publication
 in *Statistics in Medicine*).
 
+> **DOI:** [10.1002/sim.70867](https://doi.org/10.1002/sim.70867)
+
 HARBOR borrows strength from historical controls in a randomized trial **only to
 the extent justified by an explicit bias budget**, and reports an interval that
-covers the worst-case bias allowed by that budget. The code is self-contained,
-deterministic (all seeds fixed), and reproduces every table in the paper.
+covers the worst-case bias allowed by that budget. This repository is
+**simulation-only**: it bundles no datasets, every example is generated from
+fixed seeds, and it runs out of the box with two small dependencies.
 
 ---
 
@@ -59,14 +62,13 @@ bounds) are developed in the manuscript; this repository implements them.
 
 | File | Purpose |
 |---|---|
-| `harbor.R` | The full implementation — simulation data generator, doubly robust base layer, HARBOR procedures, comparators, all studies, LaTeX/CSV writers, deterministic self-test. |
+| `harbor.R` | The full implementation — simulation data generator, doubly robust base layer, HARBOR procedures, comparators, all simulation studies, LaTeX/CSV writers, deterministic self-test. |
 | `README.md` | This file. |
 | `CITATION.cff` | Machine-readable citation metadata. |
 | `LICENSE` | MIT license. |
 
-No data files are bundled. The only real-data illustration (ACTG 175) loads the
-publicly available `ACTG175` dataset from the `speff2trial` R package. All
-simulation data are generated from fixed seeds inside `harbor.R`.
+No data files are bundled. All simulation data are generated inside `harbor.R`
+from fixed seeds.
 
 ---
 
@@ -75,13 +77,12 @@ simulation data are generated from fixed seeds inside `harbor.R`.
 - R ≥ 4.0
 - Required packages: [`quadprog`](https://cran.r-project.org/package=quadprog),
   [`MASS`](https://cran.r-project.org/package=MASS)
-- Optional: [`speff2trial`](https://cran.r-project.org/package=speff2trial)
-  (ACTG 175 illustration only), [`ranger`](https://cran.r-project.org/package=ranger)
+- Optional: [`ranger`](https://cran.r-project.org/package=ranger)
   (cross-fitted random-forest nuisances only)
 
 ```r
-install.packages(c("quadprog", "MASS"))        # required
-install.packages(c("speff2trial", "ranger"))   # optional
+install.packages(c("quadprog", "MASS"))   # required
+install.packages("ranger")                 # optional (ML route only)
 ```
 
 ---
@@ -106,10 +107,10 @@ Rscript harbor.R       # runs self_test() + a short smoke test, prints instructi
 
 ---
 
-## Reproducing the paper
+## Reproducing the simulation results
 
-`make_all_outputs()` regenerates every table (as `.csv` and `.tex`) into a
-`tables/` directory. The paper's table numbering is noted below.
+`make_all_outputs()` regenerates every simulation table (as `.csv` and `.tex`)
+into a `tables/` directory. The paper's table numbering is noted below.
 
 ```r
 source("harbor.R")
@@ -117,13 +118,12 @@ make_all_outputs(
   run_sims  = TRUE,   # core conflict sweep + stored-fit studies -> Tables 2-5, S2, S3, S6, S7
   run_extra = TRUE,   # small-control/perturbation, overlap, DR grid, curve -> Tables 6-8, S1, S5, S8
   run_ml    = TRUE,   # cross-fitted random forests -> Table S4
-  run_real  = TRUE,   # ACTG 175 -> Tables 9-10, S9-S10
   sim_n     = 1000     # Monte Carlo replications per cell
 )
 ```
 
 Approximate runtime at the defaults above: **1–1.5 hours** (core ~40 min,
-small-control ~15 min, checks ~10 min, forests ~20 min, ACTG ~5 min).
+small-control ~15 min, checks ~10 min, forests ~20 min).
 
 ### Reproduction map
 
@@ -136,7 +136,6 @@ small-control ~15 min, checks ~10 min, forests ~20 min, ACTG ~5 min).
 | `run_overlap_sim(nsim = 300)` | Table 7 (main) |
 | `make_curve_table(seed = 2026)` | Table 8 (main) |
 | `run_dr_grid(nsim = 300)` / `run_ml_check(nsim = 100)` | Tables S1, S4 |
-| `run_real_data(...)` / `run_actg_compatible()` / `run_actg_margin()` | Tables 9–10 (main); S9–S10 |
 
 All seeds are fixed; replications are paired across conflict levels. Failures are
 logged per replication and never abort a run (no silent fallbacks). Coverage and
@@ -157,7 +156,7 @@ rejection probabilities are reported with their Monte Carlo standard errors.
 | `harbor_interval()` | Bias-aware interval + trialist metrics (W_H, ESS, VR) |
 | `cv_ak()` | Bias-aware fixed-length critical value |
 | `robust_map_normal()`, `mac_normal()`, `commensurate_normal()`, `elastic_ttp()`, `test_then_pool()` | Comparators |
-| `run_*()` | Study drivers (sweeps, perturbation, overlap, DR grid, ML, ACTG) |
+| `run_*()` | Study drivers (sweeps, perturbation, overlap, DR grid, ML) |
 | `write_tabular()` / `write_df_csv()` | LaTeX/CSV output writers |
 | `self_test()` | Deterministic correctness checks (closed forms, translation equivariance, …) |
 
@@ -172,8 +171,7 @@ Generated under `tables/` (git-ignored): `simulation_results.{csv,tex}`,
 `covariance_perturbation.{csv,tex}`, `testing_by_n0.{csv,tex}`,
 `overlap_results.{csv,tex}`, `dr_grid.{csv,tex}`, `ml_check.{csv,tex}`,
 `sensitivity_curve.{csv,tex}`, `core_records.csv`, `core_fits.rds`,
-`actg175_results.{tex,rds}`, `actg175_week96.{tex,rds}`,
-`actg_compatible.{csv,tex}`, `actg_margin.{csv,tex}`, `sessionInfo.txt`.
+`sessionInfo.txt`.
 
 The `.tex` files contain tabular bodies only; the manuscript supplies captions
 and the surrounding table environments.
@@ -185,11 +183,10 @@ and the surrounding table environments.
 If you use this code, please cite the manuscript:
 
 > Jiang, J. (2026). *HARBOR: Honest Adaptive Risk-Bounded Borrowing from
-> Multiple Historical Controls in Clinical Trials.* Statistics in Medicine
-> (accepted / in press).
+> Multiple Historical Controls in Clinical Trials.* Statistics in Medicine.
+> https://doi.org/10.1002/sim.70867
 
-See `CITATION.cff` for machine-readable metadata. A DOI will be added here upon
-publication.
+See `CITATION.cff` for machine-readable metadata.
 
 ---
 
